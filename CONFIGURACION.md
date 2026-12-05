@@ -1,23 +1,30 @@
-# Tercer avance: solicitantes y registro de equipos
+# Instalación del sistema de préstamos
 
-El módulo `solicitantes.php` permite registrar, consultar y editar solicitantes. Para demostrar `DELETE`, también permite eliminar registros con un número institucional que empiece por `PRUEBA-`, siempre que no tengan préstamos asociados. El listado muestra el nombre del departamento mediante un `JOIN`.
+El servidor necesita Linux, Apache, PHP 8 con `pdo_mysql` y `mbstring`, y MariaDB 10.6.2 o posterior. Consulta el [manual de instalación](manual_instalacion.pdf) para probar el sistema desde el navegador.
 
-El módulo `equipos.php` permite registrar y consultar equipos. Las categorías se cargan de MariaDB y el número de inventario es único. La base asigna el estado disponible y deja el equipo activo al registrarlo.
+## Importar la base de datos
 
-## Preparar la base de datos
+1. Conéctate con la cuenta de instalación y selecciona la base asignada. Para una instalación nueva usa un esquema vacío.
+2. Abre `base_datos.sql` en HeidiSQL y ejecuta todo el archivo. También puedes importarlo desde la terminal de Linux.
 
-1. Selecciona la base asignada en MariaDB.
-2. Si está vacía, ejecuta en ella una copia de `base_datos.sql` a partir del primer `CREATE TABLE`. Deja fuera `CREATE DATABASE` y `USE prestamos_equipo` para que el script trabaje sobre la base seleccionada.
-3. Agrega al menos un departamento para poder registrar solicitantes. En una base de prueba puedes ejecutar:
-
-   ```sql
-   INSERT INTO departamentos (nombre) VALUES ('Soporte técnico');
-   INSERT INTO categorias (nombre) VALUES ('Computadoras'), ('Proyectores'), ('Accesorios');
+   ```bash
+   mariadb --default-character-set=utf8mb4 -u USUARIO -p BASE_ASIGNADA < base_datos.sql
    ```
 
-## Configurar PHP
+3. Confirma las seis tablas, las relaciones, los datos de prueba y los objetos programables.
 
-En Debian, crea `/etc/tbd/database.ini` fuera del directorio de publicación. La cuenta que ejecuta PHP debe poder leer el archivo. En la VM de pruebas, Apache se ejecuta como `www-data`. El contenido sigue este formato:
+   ```sql
+   SHOW TABLES;
+   SHOW PROCEDURE STATUS WHERE Db = DATABASE();
+   SHOW FUNCTION STATUS WHERE Db = DATABASE();
+   SHOW TRIGGERS;
+   ```
+
+`roles_mariadb.sql` se ejecuta después de la importación con los permisos del responsable del servidor, en la base asignada. Define los roles y privilegios de consulta y gestión. Usa los nombres de roles que devuelve el script al concederlos a las cuentas de MariaDB autorizadas. Los perfiles `administrador` y `consulta` de la plataforma se gestionan en la tabla `usuarios`.
+
+## Configurar PHP y publicar por FTP
+
+Guarda los datos de conexión en `/etc/tbd/database.ini` fuera del directorio que sirve Apache. El proceso de PHP debe poder leer el archivo. Si el servidor usa una ruta privada distinta, el responsable puede configurarla con `TBD_DB_CONFIG` en el entorno de PHP. Cuando ambos servicios corran en el mismo servidor, usa `localhost`.
 
 ```ini
 host = "localhost"
@@ -26,31 +33,44 @@ usuario = "USUARIO_DE_MARIADB"
 contrasena = "CONTRASENA_DE_MARIADB"
 ```
 
-Usa `localhost` cuando MariaDB y PHP corran en la misma máquina. Si el servidor ya proporciona un archivo de configuración en otra ruta, puedes indicarla con la variable de entorno `TBD_DB_CONFIG`. Las credenciales reales se guardan únicamente en la configuración del servidor.
+Con FileZilla, transfiere al directorio asignado `index.php`, `estilos.css`, `conexion.php`, `sesion.php`, `login.php`, `logout.php`, `equipos.php`, `solicitantes.php`, `prestamos.php` y `devoluciones.php`. Abre `index.php` desde la URL asignada. Conserva el archivo INI fuera del sitio y del repositorio.
 
-## Probar en el navegador
+## Crear cuentas de la aplicación
 
-1. Publica `index.html`, `index.php`, `estilos.css`, `conexion.php`, `sesion.php`, `login.php`, `logout.php`, `solicitantes.php` y `equipos.php` juntos en un directorio servido por Apache con PHP 8, `pdo_mysql` y `mbstring`.
-2. Desde el inicio, abre **Solicitantes** y pulsa **Registrar y consultar solicitantes**.
-3. Registra un solicitante con número institucional `PRUEBA-001`, un nombre ficticio y un departamento. Comprueba que el departamento se muestra por su nombre.
-4. Pulsa **Editar**, cambia el nombre o departamento y guarda.
-5. Pulsa **Eliminar** y confirma. El registro de prueba debe desaparecer del listado.
-6. Regresa a **Equipos → Registrar y consultar equipos**. Captura un número de inventario libre, la categoría, la descripción y la condición física. Pulsa **Guardar equipo** y comprueba que aparece en el listado.
-
-Este avance se ejecuta en el entorno de prácticas. Los formularios de préstamos y devoluciones y las tablas de la sección Consultas siguen mostrando la interfaz inicial.
-
-## Crear cuentas de la plataforma
-
-Las cuentas se guardan en la tabla `usuarios`. El perfil `administrador` puede guardar cambios y el perfil `consulta` puede ver los listados. Las contraseñas de estas cuentas se guardan en forma de hash.
-
-Desde Debian, conserva `crear_usuario.php` y `conexion.php` juntos en un directorio privado. Con Bash, ejecuta lo siguiente desde ese directorio:
+Guarda `crear_usuario.php` y `conexion.php` juntos en un directorio de trabajo privado. En Bash, usa una cuenta del sistema que pueda leer el INI. Si el INI usa una ruta distinta, exporta `TBD_DB_CONFIG` también en esa terminal. Crea un usuario con una contraseña nueva de 12 a 72 bytes.
 
 ```bash
-sudo -v
 read -rs -p 'Contraseña de la plataforma: ' clave_tbd
 printf '\n'
-printf '%s\n' "$clave_tbd" | sudo php crear_usuario.php admin19 'Administrador de prácticas' administrador
+printf '%s\n' "$clave_tbd" | php crear_usuario.php operador 'Encargado' administrador
 unset clave_tbd
 ```
 
-Para crear una cuenta de lectura, usa un nombre de usuario distinto y sustituye el último argumento por `consulta`. Abre `index.php` desde el navegador e inicia sesión con la cuenta creada.
+Para una cuenta de lectura, elige un usuario nuevo y sustituye `administrador` por `consulta`.
+
+Si el servidor solo da acceso por FTP y MariaDB, genera el hash en un equipo con PHP CLI y Bash. Usa ese equipo únicamente para calcular el hash. La contraseña se captura sin mostrarse.
+
+```bash
+read -rs -p 'Contraseña de la plataforma: ' clave_tbd
+printf '\n'
+printf '%s\n' "$clave_tbd" | php -r '$p = rtrim(fgets(STDIN), "\r\n"); echo password_hash($p, PASSWORD_DEFAULT), PHP_EOL;'
+unset clave_tbd
+```
+
+En la base asignada, una cuenta con permiso de escritura puede crear al usuario. Sustituye el marcador por el hash generado y guarda la contraseña de acceso por separado.
+
+```sql
+INSERT INTO usuarios (nombre, usuario, contrasena_hash, perfil)
+VALUES ('Encargado', 'operador', 'HASH_GENERADO_POR_PHP', 'administrador');
+```
+
+## Probar el flujo principal
+
+1. Entra como administrador. Registra un equipo y un solicitante ficticio. Prueba la edición de ambos y revisa los cambios en los listados.
+2. En **Préstamos y devoluciones**, registra un préstamo. El equipo debe aparecer como prestado, salir de la lista de disponibles y aparecer en los préstamos activos.
+3. Registra la devolución, indica la condición física y elige **Disponible** o **Mantenimiento**. Comprueba el cierre en el historial y el nuevo estado en el inventario.
+4. En **Consultas**, revisa el inventario, los disponibles, los préstamos activos, los vencidos y el historial por persona o equipo.
+5. Registra un solicitante independiente con un número institucional `PRUEBA-001`, edítalo y usa **Eliminar** para comprobar el borrado permitido a los registros de prueba sin préstamos. Usa otro número de prueba si ese ya existe.
+6. Entra con una cuenta Consulta para verificar el acceso de lectura.
+
+MariaDB ejecuta el registro de préstamos y devoluciones mediante procedimientos transaccionales. Cada uno guarda el movimiento y actualiza el equipo en una unidad. La cuenta autenticada en la plataforma proporciona el identificador de entrega o de recepción.
