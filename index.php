@@ -6,13 +6,136 @@ require_once __DIR__ . '/sesion.php';
 
 iniciarSesionTbd();
 try {
-    $usuarioActual = requerirUsuarioTbd(conectarBaseDeDatos());
+    $pdo = conectarBaseDeDatos();
+    $usuarioActual = requerirUsuarioTbd($pdo);
 } catch (RuntimeException $error) {
     http_response_code(503);
     exit('No se pudo conectar con MariaDB. Intenta de nuevo.');
 }
 $nombreActual = htmlspecialchars($usuarioActual['nombre'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $perfilActual = $usuarioActual['perfil'] === 'administrador' ? 'Administrador' : 'Consulta';
+
+function escaparConsulta(string|int|null $valor): string
+{
+    return htmlspecialchars((string) $valor, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
+function leerFiltro(mixed $valor, int $limite): string
+{
+    if (!is_string($valor) || !mb_check_encoding($valor, 'UTF-8')) {
+        return '';
+    }
+    return mb_substr(trim($valor), 0, $limite, 'UTF-8');
+}
+
+/**
+ * $columnas relaciona el nombre de cada campo en la consulta con su encabezado.
+ */
+function mostrarTablaConsulta(string $idResumen, array $columnas, array $filas, string $sinResultados): void
+{
+    if ($filas === []) {
+        echo '<p class="filtro-historial">' . escaparConsulta($sinResultados) . '</p>';
+        return;
+    }
+    ?>
+    <div class="tabla-contenedor" role="region" aria-labelledby="<?= escaparConsulta($idResumen) ?>" tabindex="0">
+        <table aria-labelledby="<?= escaparConsulta($idResumen) ?>">
+            <thead>
+                <tr>
+                    <?php foreach ($columnas as $encabezado): ?>
+                        <th scope="col"><?= escaparConsulta($encabezado) ?></th>
+                    <?php endforeach; ?>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($filas as $fila): ?>
+                    <tr>
+                        <?php foreach ($columnas as $campo => $encabezado): ?>
+                            <td><?= escaparConsulta($fila[$campo]) ?></td>
+                        <?php endforeach; ?>
+                    </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    </div>
+    <?php
+}
+
+$filtroInventario = leerFiltro($_GET['numero_inventario'] ?? null, 50);
+$filtroSolicitante = leerFiltro($_GET['nombre_solicitante'] ?? null, 150);
+$mostrarHistorial = isset($_GET['numero_inventario']) || isset($_GET['nombre_solicitante']);
+$errorConsultas = null;
+
+try {
+    $sqlInventario = "SELECT e.numero_inventario, e.descripcion, c.nombre AS categoria, e.condicion,
+                             CASE WHEN e.activo = 0 THEN 'Baja' ELSE CONCAT(
+                                 UPPER(LEFT(e.estado, 1)), SUBSTRING(e.estado, 2)
+                             ) END AS estado
+                      FROM equipos AS e
+                      INNER JOIN categorias AS c ON c.id_categoria = e.id_categoria";
+    $inventario = $pdo->query($sqlInventario . ' ORDER BY e.numero_inventario')->fetchAll();
+    $disponibles = $pdo->query($sqlInventario . "
+        WHERE e.activo = 1 AND e.estado = 'disponible'
+          AND NOT EXISTS (
+              SELECT 1 FROM prestamos AS activo
+              WHERE activo.id_equipo = e.id_equipo AND activo.fecha_devolucion IS NULL
+          )
+        ORDER BY e.numero_inventario")->fetchAll();
+
+    $sqlPrestamos = "SELECT p.id_prestamo, CONCAT(e.numero_inventario, ' · ', e.descripcion) AS equipo,
+                            s.nombre AS solicitante,
+                            DATE_FORMAT(p.fecha_prestamo, '%d/%m/%Y %H:%i') AS fecha_prestamo,
+                            DATE_FORMAT(p.fecha_prevista, '%d/%m/%Y %H:%i') AS fecha_prevista,
+                            COALESCE(DATE_FORMAT(p.fecha_devolucion, '%d/%m/%Y %H:%i'), 'Pendiente') AS fecha_devolucion,
+                            COALESCE(p.condicion_devolucion, 'Sin devolución') AS condicion_devolucion
+                     FROM prestamos AS p
+                     INNER JOIN equipos AS e ON e.id_equipo = p.id_equipo
+                     INNER JOIN solicitantes AS s ON s.id_solicitante = p.id_solicitante";
+    $activos = $pdo->query($sqlPrestamos . '
+        WHERE p.fecha_devolucion IS NULL
+        ORDER BY p.fecha_prevista, p.id_prestamo')->fetchAll();
+    $vencidos = $pdo->query($sqlPrestamos . '
+        WHERE prestamo_vencido(p.fecha_prevista, p.fecha_devolucion, NOW()) = 1
+        ORDER BY p.fecha_prevista, p.id_prestamo')->fetchAll();
+
+    $filtros = [];
+    $parametros = [];
+    if ($filtroInventario !== '') {
+        $filtros[] = 'e.numero_inventario = :numero_inventario';
+        $parametros['numero_inventario'] = $filtroInventario;
+    }
+    if ($filtroSolicitante !== '') {
+        $filtros[] = "s.nombre LIKE :nombre_solicitante ESCAPE '!'";
+        $parametros['nombre_solicitante'] = '%' . strtr($filtroSolicitante, [
+            '!' => '!!',
+            '%' => '!%',
+            '_' => '!_',
+        ]) . '%';
+    }
+    $sqlHistorial = $sqlPrestamos;
+    if ($filtros !== []) {
+        $sqlHistorial .= ' WHERE ' . implode(' AND ', $filtros);
+    }
+    $historial = $pdo->prepare($sqlHistorial . ' ORDER BY p.fecha_prestamo DESC, p.id_prestamo DESC');
+    $historial->execute($parametros);
+    $filasHistorial = $historial->fetchAll();
+} catch (PDOException $error) {
+    http_response_code(503);
+    $errorConsultas = 'No se pudieron cargar las consultas. Revisa la conexión y vuelve a intentarlo.';
+}
+
+$columnasEquipo = [
+    'numero_inventario' => 'Inventario',
+    'descripcion' => 'Equipo',
+    'categoria' => 'Categoría',
+    'condicion' => 'Condición',
+];
+$columnasPrestamo = [
+    'id_prestamo' => 'Préstamo',
+    'equipo' => 'Equipo',
+    'solicitante' => 'Solicitante',
+    'fecha_prestamo' => 'Entrega',
+];
 ?>
 <!DOCTYPE html>
 <html lang="es">
@@ -61,281 +184,85 @@ $perfilActual = $usuarioActual['perfil'] === 'administrador' ? 'Administrador' :
 
         <section id="prestamos">
             <h2>Préstamos y devoluciones</h2>
-            <h3 id="titulo-registro-prestamo">Registrar préstamo</h3>
-            <form class="formulario" aria-labelledby="titulo-registro-prestamo">
-                <div class="campo">
-                    <label for="equipo-prestamo">Equipo disponible</label>
-                    <select id="equipo-prestamo" name="id_equipo" required>
-                        <option value="">Selecciona un equipo</option>
-                        <option value="1">INV-001 · Computadora portátil</option>
-                        <option value="2">INV-002 · Proyector</option>
-                    </select>
-                </div>
+            <p><a href="prestamos.php">Registrar y consultar préstamos</a></p>
 
-                <div class="campo">
-                    <label for="solicitante-prestamo">Solicitante</label>
-                    <select id="solicitante-prestamo" name="id_solicitante" required>
-                        <option value="">Selecciona un solicitante</option>
-                        <option value="1">María Pérez (ejemplo)</option>
-                        <option value="2">Luis Ramírez (ejemplo)</option>
-                    </select>
-                </div>
-
-                <div class="campo">
-                    <label for="fecha-prestamo">Fecha y hora de entrega</label>
-                    <input id="fecha-prestamo" name="fecha_prestamo" type="datetime-local" required>
-                </div>
-
-                <div class="campo">
-                    <label for="fecha-prevista">Fecha y hora previstas de devolución</label>
-                    <input id="fecha-prevista" name="fecha_prevista" type="datetime-local" required>
-                </div>
-
-                <div class="acciones-formulario">
-                    <button type="submit" disabled>Guardar préstamo</button>
-                    <p>La lista usa datos de ejemplo. El guardado se habilitará al conectar la base de datos.</p>
-                </div>
-            </form>
-
-            <h3 id="titulo-registro-devolucion">Registrar devolución</h3>
-            <form class="formulario" aria-labelledby="titulo-registro-devolucion">
-                <div class="campo">
-                    <label for="prestamo-devolucion">Préstamo activo</label>
-                    <select id="prestamo-devolucion" name="id_prestamo" required>
-                        <option value="">Selecciona un préstamo</option>
-                        <option value="101">#101 · INV-003 · Kit de electrónica · María Pérez</option>
-                        <option value="102">#102 · INV-004 · Monitor · Luis Ramírez</option>
-                    </select>
-                </div>
-
-                <div class="campo">
-                    <label for="fecha-devolucion">Fecha y hora de devolución</label>
-                    <input id="fecha-devolucion" name="fecha_devolucion" type="datetime-local" required>
-                </div>
-
-                <div class="campo">
-                    <label for="condicion-devolucion">Condición física al regresar</label>
-                    <input id="condicion-devolucion" name="condicion_devolucion" type="text" maxlength="200" required>
-                </div>
-
-                <div class="campo">
-                    <label for="estado-devolucion">Estado del equipo tras la devolución</label>
-                    <select id="estado-devolucion" name="estado_equipo" required>
-                        <option value="">Selecciona un estado</option>
-                        <option value="disponible">Disponible</option>
-                        <option value="mantenimiento">Mantenimiento</option>
-                    </select>
-                </div>
-
-                <div class="acciones-formulario">
-                    <button type="submit" disabled>Guardar devolución</button>
-                    <p>Los préstamos son de ejemplo. El guardado se habilitará al conectar la base de datos.</p>
-                </div>
-            </form>
+            <p><a href="devoluciones.php">Registrar y consultar devoluciones</a></p>
         </section>
 
         <section id="consultas">
             <h2>Consultas</h2>
-            <p>Datos de ejemplo. La búsqueda del historial se habilitará al conectar la base de datos.</p>
+            <?php if ($errorConsultas !== null): ?>
+                <p role="alert"><?= escaparConsulta($errorConsultas) ?></p>
+            <?php else: ?>
+                <details class="consulta" open>
+                    <summary id="consulta-inventario">Inventario general</summary>
+                    <?php mostrarTablaConsulta(
+                        'consulta-inventario',
+                        $columnasEquipo + ['estado' => 'Estado'],
+                        $inventario,
+                        'No hay equipos registrados.'
+                    ); ?>
+                </details>
 
-            <details class="consulta" open>
-                <summary id="consulta-inventario">Inventario general</summary>
-                <div class="tabla-contenedor" role="region" aria-labelledby="consulta-inventario" tabindex="0">
-                    <table aria-labelledby="consulta-inventario">
-                        <thead>
-                            <tr>
-                                <th scope="col">Inventario</th>
-                                <th scope="col">Equipo</th>
-                                <th scope="col">Categoría</th>
-                                <th scope="col">Condición</th>
-                                <th scope="col">Estado</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr>
-                                <td>INV-001</td>
-                                <td>Computadora portátil</td>
-                                <td>Computadoras</td>
-                                <td>Buena</td>
-                                <td>Disponible</td>
-                            </tr>
-                            <tr>
-                                <td>INV-002</td>
-                                <td>Proyector</td>
-                                <td>Proyectores</td>
-                                <td>Buena</td>
-                                <td>Disponible</td>
-                            </tr>
-                            <tr>
-                                <td>INV-003</td>
-                                <td>Kit de electrónica</td>
-                                <td>Accesorios</td>
-                                <td>Buena</td>
-                                <td>Prestado</td>
-                            </tr>
-                            <tr>
-                                <td>INV-004</td>
-                                <td>Monitor</td>
-                                <td>Accesorios</td>
-                                <td>Buena</td>
-                                <td>Prestado</td>
-                            </tr>
-                            <tr>
-                                <td>INV-005</td>
-                                <td>Computadora portátil</td>
-                                <td>Computadoras</td>
-                                <td>Batería dañada</td>
-                                <td>Mantenimiento</td>
-                            </tr>
-                            <tr>
-                                <td>INV-006</td>
-                                <td>Proyector</td>
-                                <td>Proyectores</td>
-                                <td>Lámpara agotada</td>
-                                <td>Baja</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
-            </details>
+                <details class="consulta">
+                    <summary id="consulta-disponibles">Equipos disponibles</summary>
+                    <?php mostrarTablaConsulta(
+                        'consulta-disponibles',
+                        $columnasEquipo,
+                        $disponibles,
+                        'No hay equipos disponibles.'
+                    ); ?>
+                </details>
 
-            <details class="consulta">
-                <summary id="consulta-disponibles">Equipos disponibles</summary>
-                <div class="tabla-contenedor" role="region" aria-labelledby="consulta-disponibles" tabindex="0">
-                    <table aria-labelledby="consulta-disponibles">
-                        <thead>
-                            <tr>
-                                <th scope="col">Inventario</th>
-                                <th scope="col">Equipo</th>
-                                <th scope="col">Categoría</th>
-                                <th scope="col">Condición</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr>
-                                <td>INV-001</td>
-                                <td>Computadora portátil</td>
-                                <td>Computadoras</td>
-                                <td>Buena</td>
-                            </tr>
-                            <tr>
-                                <td>INV-002</td>
-                                <td>Proyector</td>
-                                <td>Proyectores</td>
-                                <td>Buena</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
-            </details>
+                <details class="consulta">
+                    <summary id="consulta-activos">Préstamos activos</summary>
+                    <?php mostrarTablaConsulta(
+                        'consulta-activos',
+                        $columnasPrestamo + ['fecha_prevista' => 'Devolución prevista'],
+                        $activos,
+                        'No hay préstamos activos.'
+                    ); ?>
+                </details>
 
-            <details class="consulta">
-                <summary id="consulta-activos">Préstamos activos</summary>
-                <div class="tabla-contenedor" role="region" aria-labelledby="consulta-activos" tabindex="0">
-                    <table aria-labelledby="consulta-activos">
-                        <thead>
-                            <tr>
-                                <th scope="col">Préstamo</th>
-                                <th scope="col">Equipo</th>
-                                <th scope="col">Solicitante</th>
-                                <th scope="col">Entrega</th>
-                                <th scope="col">Devolución prevista</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr>
-                                <td>101</td>
-                                <td>INV-003 · Kit de electrónica</td>
-                                <td>María Pérez</td>
-                                <td>17/11/2026 10:00</td>
-                                <td>19/11/2026 14:00</td>
-                            </tr>
-                            <tr>
-                                <td>102</td>
-                                <td>INV-004 · Monitor</td>
-                                <td>Luis Ramírez</td>
-                                <td>19/11/2026 11:30</td>
-                                <td>25/11/2026 16:00</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
-            </details>
+                <details class="consulta">
+                    <summary id="consulta-vencidos">Préstamos vencidos</summary>
+                    <?php mostrarTablaConsulta(
+                        'consulta-vencidos',
+                        $columnasPrestamo + ['fecha_prevista' => 'Devolución prevista'],
+                        $vencidos,
+                        'No hay préstamos vencidos.'
+                    ); ?>
+                </details>
 
-            <details class="consulta">
-                <summary id="consulta-vencidos">Préstamos vencidos</summary>
-                <div class="tabla-contenedor" role="region" aria-labelledby="consulta-vencidos" tabindex="0">
-                    <table aria-labelledby="consulta-vencidos">
-                        <thead>
-                            <tr>
-                                <th scope="col">Préstamo</th>
-                                <th scope="col">Equipo</th>
-                                <th scope="col">Solicitante</th>
-                                <th scope="col">Entrega</th>
-                                <th scope="col">Devolución prevista</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr>
-                                <td>101</td>
-                                <td>INV-003 · Kit de electrónica</td>
-                                <td>María Pérez</td>
-                                <td>17/11/2026 10:00</td>
-                                <td>19/11/2026 14:00</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
-            </details>
-
-            <details class="consulta">
-                <summary id="consulta-historial">Historial de préstamos</summary>
-                <form class="formulario filtro-historial" aria-label="Filtros del historial">
-                    <div class="campo">
-                        <label for="inventario-historial">Número de inventario</label>
-                        <input id="inventario-historial" name="numero_inventario" type="text" maxlength="50">
-                    </div>
-                    <div class="campo">
-                        <label for="solicitante-historial">Nombre del solicitante</label>
-                        <input id="solicitante-historial" name="nombre_solicitante" type="text" maxlength="150">
-                    </div>
-                    <div class="acciones-formulario">
-                        <button type="submit" disabled>Buscar en el historial</button>
-                    </div>
-                </form>
-                <div class="tabla-contenedor" role="region" aria-labelledby="consulta-historial" tabindex="0">
-                    <table aria-labelledby="consulta-historial">
-                        <thead>
-                            <tr>
-                                <th scope="col">Préstamo</th>
-                                <th scope="col">Equipo</th>
-                                <th scope="col">Solicitante</th>
-                                <th scope="col">Entrega</th>
-                                <th scope="col">Devolución real</th>
-                                <th scope="col">Condición al regresar</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr>
-                                <td>99</td>
-                                <td>INV-001 · Computadora portátil</td>
-                                <td>María Pérez</td>
-                                <td>13/11/2026 10:00</td>
-                                <td>16/11/2026 12:30</td>
-                                <td>Buena</td>
-                            </tr>
-                            <tr>
-                                <td>100</td>
-                                <td>INV-002 · Proyector</td>
-                                <td>Luis Ramírez</td>
-                                <td>16/11/2026 09:00</td>
-                                <td>18/11/2026 15:30</td>
-                                <td>Buena</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
-            </details>
+                <details class="consulta" <?= $mostrarHistorial ? 'open' : '' ?>>
+                    <summary id="consulta-historial">Historial de préstamos</summary>
+                    <form class="formulario filtro-historial" method="get" action="index.php#consulta-historial"
+                        aria-label="Filtros del historial">
+                        <div class="campo">
+                            <label for="inventario-historial">Número de inventario</label>
+                            <input id="inventario-historial" name="numero_inventario" type="text" maxlength="50"
+                                value="<?= escaparConsulta($filtroInventario) ?>">
+                        </div>
+                        <div class="campo">
+                            <label for="solicitante-historial">Nombre del solicitante</label>
+                            <input id="solicitante-historial" name="nombre_solicitante" type="text" maxlength="150"
+                                value="<?= escaparConsulta($filtroSolicitante) ?>">
+                        </div>
+                        <div class="acciones-formulario">
+                            <button type="submit">Buscar en el historial</button>
+                        </div>
+                    </form>
+                    <?php mostrarTablaConsulta(
+                        'consulta-historial',
+                        $columnasPrestamo + [
+                            'fecha_devolucion' => 'Devolución real',
+                            'condicion_devolucion' => 'Condición al regresar',
+                        ],
+                        $filasHistorial,
+                        'No se encontraron préstamos.'
+                    ); ?>
+                </details>
+            <?php endif; ?>
         </section>
     </main>
 </body>
