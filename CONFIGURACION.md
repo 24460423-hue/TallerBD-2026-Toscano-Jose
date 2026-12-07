@@ -1,15 +1,17 @@
 # Instalación del sistema de préstamos
 
-El servidor necesita Linux, Apache, PHP 8 con `pdo_mysql` y `mbstring`, y MariaDB 10.6.2 o posterior. Consulta el [manual de instalación](manual_instalacion.pdf) para probar el sistema desde el navegador.
+El servidor necesita Linux, Apache, PHP 8.1 o posterior con `pdo_mysql` y `mbstring`, y MariaDB 10.6.2 o posterior. Consulta el [manual de instalación](manual_instalacion.pdf) para probar el sistema desde el navegador.
 
 ## Importar la base de datos
 
-1. Conéctate con la cuenta de instalación y selecciona la base asignada. Para una instalación nueva usa un esquema vacío.
+1. Conéctate con la cuenta de instalación y selecciona la base asignada. Para una instalación nueva usa un esquema vacío. La cuenta necesita permisos para crear las tablas, cargar los datos y crear los procedimientos, la función y el trigger en ese esquema, incluidos `CREATE ROUTINE` y `TRIGGER`. Si el servidor restringe la creación de los objetos, pide al docente que ejecute la importación en esa base.
 2. Abre `base_datos.sql` en HeidiSQL y ejecuta todo el archivo. También puedes importarlo desde la terminal de Linux.
 
    ```bash
-   mariadb --default-character-set=utf8mb4 -u USUARIO -p BASE_ASIGNADA < base_datos.sql
+   mariadb --default-character-set=utf8mb4 -h HOST -u USUARIO -p BASE_ASIGNADA < base_datos.sql
    ```
+
+   Sustituye `HOST` por el servidor asignado. Si usas una conexión local por socket, omite `-h HOST`.
 
 3. Confirma las seis tablas, las relaciones, los datos de prueba y los objetos programables.
 
@@ -20,11 +22,11 @@ El servidor necesita Linux, Apache, PHP 8 con `pdo_mysql` y `mbstring`, y MariaD
    SHOW TRIGGERS;
    ```
 
-`roles_mariadb.sql` se ejecuta después de la importación con los permisos del responsable del servidor, en la base asignada. Define los roles y privilegios de consulta y gestión. Usa los nombres de roles que devuelve el script al concederlos a las cuentas de MariaDB autorizadas. Los perfiles `administrador` y `consulta` de la plataforma se gestionan en la tabla `usuarios`.
+Cuando corresponda, el responsable del servidor ejecuta `roles_mariadb.sql` en la base asignada después de la importación. Usa los nombres de roles que devuelve el script y configura el rol de gestión como predeterminado de la cuenta de MariaDB que utiliza PHP. Los perfiles `administrador` y `consulta` de la plataforma se gestionan en la tabla `usuarios`.
 
 ## Configurar PHP y publicar por FTP
 
-Guarda los datos de conexión en `/etc/tbd/database.ini` fuera del directorio que sirve Apache. El proceso de PHP debe poder leer el archivo. Si el servidor usa una ruta privada distinta, el responsable puede configurarla con `TBD_DB_CONFIG` en el entorno de PHP. Cuando ambos servicios corran en el mismo servidor, usa `localhost`.
+En la VM dedicada puedes guardar los datos de conexión en `/etc/tbd/database.ini`. En un servidor compartido, pide al docente una ruta privada para tu aplicación y que configure `TBD_DB_CONFIG` en el entorno de PHP que atiende sus solicitudes web. El proceso de PHP debe poder leer el archivo. Para `host`, usa el servidor indicado o `localhost` si MariaDB admite la conexión local por socket.
 
 ```ini
 host = "localhost"
@@ -33,7 +35,7 @@ usuario = "USUARIO_DE_MARIADB"
 contrasena = "CONTRASENA_DE_MARIADB"
 ```
 
-Con FileZilla, transfiere al directorio asignado `index.php`, `estilos.css`, `conexion.php`, `sesion.php`, `login.php`, `logout.php`, `equipos.php`, `solicitantes.php`, `prestamos.php` y `devoluciones.php`. Abre `index.php` desde la URL asignada. Conserva el archivo INI fuera del sitio y del repositorio.
+Con FileZilla, usa el host, puerto y usuario FTP asignados. La VM de prácticas usa el puerto 21. Transfiere al directorio asignado `index.php`, `estilos.css`, `conexion.php`, `sesion.php`, `login.php`, `logout.php`, `equipos.php`, `solicitantes.php`, `prestamos.php` y `devoluciones.php`. Abre `index.php` desde la URL asignada. Conserva el archivo INI fuera del sitio y del repositorio.
 
 ## Crear cuentas de la aplicación
 
@@ -68,7 +70,7 @@ VALUES ('Encargado', 'operador', 'HASH_GENERADO_POR_PHP', 'administrador');
 
 1. Entra como administrador. Registra un equipo y un solicitante ficticio. Prueba la edición de ambos y revisa los cambios en los listados.
 2. En **Préstamos y devoluciones**, registra un préstamo. El equipo debe aparecer como prestado, salir de la lista de disponibles y aparecer en los préstamos activos.
-3. Registra la devolución, indica la condición física y elige **Disponible** o **Mantenimiento**. Comprueba el cierre en el historial y el nuevo estado en el inventario.
+3. Registra la devolución, indica la condición física y elige **Disponible** o **Mantenimiento**. Abre **Ver historial de préstamos y devoluciones** desde Préstamos o Devoluciones para filtrar por persona o equipo y comprobar el cierre. Revisa el nuevo estado del equipo en el inventario.
 4. En **Consultas**, revisa el inventario, los disponibles, los préstamos activos, los vencidos y el historial por persona o equipo.
 5. Registra un solicitante independiente con un número institucional `PRUEBA-001`, edítalo y usa **Eliminar** para comprobar el borrado permitido a los registros de prueba sin préstamos. Usa otro número de prueba si ese ya existe.
 6. Entra con una cuenta Consulta para verificar el acceso de lectura.

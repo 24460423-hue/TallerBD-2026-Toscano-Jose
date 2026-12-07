@@ -63,7 +63,8 @@ function mostrarTablaConsulta(string $idResumen, array $columnas, array $filas, 
 
 $filtroInventario = leerFiltro($_GET['numero_inventario'] ?? null, 50);
 $filtroSolicitante = leerFiltro($_GET['nombre_solicitante'] ?? null, 150);
-$mostrarHistorial = isset($_GET['numero_inventario']) || isset($_GET['nombre_solicitante']);
+$mostrarHistorial = ($_GET['historial'] ?? null) === '1'
+    || isset($_GET['numero_inventario']) || isset($_GET['nombre_solicitante']);
 $errorConsultas = null;
 
 try {

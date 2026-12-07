@@ -164,7 +164,10 @@ if (!empty($aviso['datos'])) {
     <header>
         <h1>Préstamos</h1>
         <nav aria-label="Navegación del módulo">
-            <ul><li><a href="index.php">Volver a inicio</a></li></ul>
+            <ul>
+                <li><a href="index.php">Volver a inicio</a></li>
+                <li><a href="index.php?historial=1#consulta-historial">Ver historial de préstamos y devoluciones</a></li>
+            </ul>
         </nav>
     </header>
     <main>
